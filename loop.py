@@ -1,6 +1,7 @@
 # 种群进化编排器：读审核通过的候选文件，静态护栏 → 并行回测 → 选择 → 写回种群 → 记账
 # 生成由子 agent 完成（见 SKILL.md），本文件不生成候选；必须带 --candidates 运行
 # 回测分两阶段：先轻量三项（20 日 IC、ICIR、覆盖率）筛选，入池的再算完整 15 项成绩单
+# 相关性数值检验：候选与在池因子逐个算相关，最高 |相关| 超过 CORR_CAP 的不入池（反转版排除被替换的亲本）
 # 并行用多进程：父进程只加载一次数据，fork 继承给 worker；Windows 上 spawn 由 worker 现场加载
 # 运行顺序就是文件从上到下的顺序
 import ast, gc, json, os, sys, time
@@ -31,6 +32,7 @@ POP_CAP = 60          # 在池上限
 MIN_FRAC = 0.3        # 候选因子有值比例低于此值判不合格
 OP_CAP = 12           # 候选公式总算子数上限
 ROLL_WINDOW_MAX = 252  # 滚动窗口算子窗口上限（日）；delay/delta 移位不限
+CORR_CAP = 0.95       # 候选与在池因子最高 |相关| 上限，超过不入池（与建池去重口径一致）
 ROLL_WINDOW_OPS = {"ts_mean", "ts_sum", "ts_std", "ts_min", "ts_max", "ts_rank", "ts_corr",
                    "ts_median", "ts_skew", "ts_kurt", "ts_decay", "ts_count", "ts_argmax", "ts_argmin",
                    "ts_beta", "ema", "decay_linear", "ts_slope", "ts_product", "ts_quantile"}
@@ -77,6 +79,28 @@ def _passes_selection(ic, icir, sign, p_cards):
     return ok, dic, dicir, bar_dic, bar_dicir
 
 
+def _sample_values(fac):
+    """因子值抽样展平（每 5 日取一行）：相关性检验用，口径与 build_population 的展平 Pearson 一致，
+    抽样只为省内存与时间，判重复足够。候选与在池因子同一切片同抽样，位置一一对应。"""
+    return fac.iloc[::5].to_numpy(dtype=np.float32).ravel()
+
+
+def _max_pool_corr(sample, pool_samples, exclude_id=None):
+    """候选与在池因子逐个算相关，返回 (|相关| 最高者, 相关值, 因子编号)；无可比对象返回 (None, None)。"""
+    best_corr, best_id = None, None
+    x = sample.astype(float)
+    for pid, ps in pool_samples.items():
+        if pid == exclude_id:
+            continue
+        y = ps.astype(float)
+        m = np.isfinite(x) & np.isfinite(y)
+        if m.sum() >= 100 and np.std(x[m]) > 0 and np.std(y[m]) > 0:
+            c = float(np.corrcoef(x[m], y[m])[0, 1])
+            if best_corr is None or abs(c) > abs(best_corr):
+                best_corr, best_id = c, pid
+    return best_corr, best_id
+
+
 def _score_one(job):
     """单个候选的回测（在 worker 进程跑）：求值 → 轻量三项 → 过选拔的再算完整成绩单。
     只返回数据，不打印；算不出的记失败，不让一条坏候选拖垮整轮。"""
@@ -93,18 +117,19 @@ def _score_one(job):
     except Exception as ex:
         return {"cid": cid, "ok": False, "reason": f"回测失败 {type(ex).__name__}"}
     ic, icir = light["IC均值"], light["ICIR"]
+    sample = _sample_values(fac)
     if ic is None:
         card = bt.scorecard(fac, _WIDE)  # 无值也要留完整成绩单，与旧账本口径一致
-        return {"cid": cid, "ok": True, "light": light, "card": card, "fac": None,
+        return {"cid": cid, "ok": True, "light": light, "card": card, "sample": sample,
                 "outcome": "淘汰", "reason": "成绩单无值", "dic": None, "bar_dic": None}
     passed, dic, dicir, bar_dic, bar_dicir = _passes_selection(ic, icir, sign, p_cards)
     if not passed:
-        return {"cid": cid, "ok": True, "light": light, "card": None, "fac": None,
+        return {"cid": cid, "ok": True, "light": light, "card": None, "sample": sample,
                 "outcome": "淘汰",
                 "reason": f"未优于亲本（亲本方向 IC {bar_dic:.4f} / 方向 ICIR {bar_dicir:.3f}，预期符号 {sign:+d}）",
                 "dic": dic, "bar_dic": bar_dic}
     card = bt.scorecard(fac, _WIDE)
-    return {"cid": cid, "ok": True, "light": light, "card": card, "fac": fac,
+    return {"cid": cid, "ok": True, "light": light, "card": card, "sample": sample,
             "outcome": "入池", "dic": dic, "dicir": dicir, "bar_dic": bar_dic, "bar_dicir": bar_dicir}
 
 
@@ -150,7 +175,6 @@ def main():
     row_by_idx = [None] * len(cands)  # 按原顺序记每条候选的判定行
     jobs = []       # 进回测的候选：(编号, 公式, 亲本, 预期符号, 亲本成绩单)
     job_meta = []   # 与 jobs 一一对应：(原序号, 判定行)
-    parent_fac_cache = {}  # 亲本因子值缓存：只为入池候选算与亲本的相关性
     admitted = []   # 本轮新入池条目
 
     # 第一阶段：静态护栏（父进程，不碰数据）
@@ -212,12 +236,30 @@ def main():
                 results = pool.map(_score_one, jobs)
 
     # 第三阶段：判定与入池（父进程，按原顺序）
+    # 相关性检验的比对集：在池因子的抽样因子值（本轮开始时的在池集合；本轮新入池者随入池加入比对集）
+    pool_samples = {}
+    if any(res["ok"] for res in results):
+        for e in active:
+            try:
+                pf = engine.eval_formula(e["公式"], wide)
+                pf = pf[(pf.index >= bt.SEG_START) & (pf.index <= bt.SEG_END)]
+                pool_samples[e["种群编号"]] = _sample_values(pf)
+            except Exception as ex:
+                log(f"{e['种群编号']} 在池因子求值失败，相关性比对跳过：{type(ex).__name__}")
+        log(f"相关性比对集就绪：在池 {len(pool_samples)} 条")
     for j, res in enumerate(results):
         i, row = job_meta[j]
         if not res["ok"]:
             row["判定"], row["原因"] = "不合格", res["reason"]
             row_by_idx[i] = row; log(f"{res['cid']} 不合格：{res['reason']}"); continue
         row["轻量指标_IS"] = res["light"]
+        # 相关性数值检验：与在池因子逐个算相关，最高值记入账本；反转版排除被替换的亲本
+        _methods = row["方法"] if isinstance(row["方法"], list) else [row["方法"]]
+        _is_reversal = any(m.startswith("7 ") for m in _methods) and len(row["亲本"]) == 1
+        max_corr, max_corr_id = _max_pool_corr(
+            res["sample"], pool_samples, exclude_id=row["亲本"][0] if _is_reversal else None)
+        row["池内最高相关"] = round(max_corr, 3) if max_corr is not None else None
+        row["最高相关因子"] = max_corr_id
         if res["outcome"] == "淘汰":
             if res.get("card") is not None:
                 row["成绩单_IS"] = res["card"]
@@ -228,37 +270,26 @@ def main():
             else:
                 log(f"{res['cid']} 淘汰：方向 IC {res['dic']:.4f} 未优于亲本 {res['bar_dic']:.4f}")
             continue
+        # 过选拔但相关性超限：不入池（成绩单照常记入账本）
+        if max_corr is not None and abs(max_corr) > CORR_CAP:
+            row["成绩单_IS"] = res["card"]
+            row["判定"] = "淘汰"
+            row["原因"] = f"与池内因子 {max_corr_id} 相关 {max_corr:.3f}，超过上限 {CORR_CAP}，未入池"
+            row_by_idx[i] = row
+            log(f"{row['编号']} 淘汰：与 {max_corr_id} 相关 {max_corr:.3f} 超上限 {CORR_CAP}")
+            continue
         # 入池
-        card, fac = res["card"], res["fac"]
-        if card is None or fac is None:  # 兜底：worker 没算全就父进程补算
+        card = res["card"]
+        if card is None:  # 兜底：worker 没算全就父进程补算
             fac = engine.eval_formula(row["公式"], wide)
             fac = fac[(fac.index >= bt.SEG_START) & (fac.index <= bt.SEG_END)]
             card = bt.scorecard(fac, wide)
         entry = {"种群编号": row["编号"], "经典编号": None, "家族": "生成",
                  "公式": row["公式"], "亲本": row["亲本"], "方法": row["方法"],
                  "代数": round_no, "成绩单_IS": card, "状态": "在池",
-                 "池内最高相关": None}
-        # 池内最高相关：与亲本的最大 |相关|（展平因子值 Pearson，与 build_population 同口径；亲本因子值 run 内缓存）
-        max_corr = None
-        for p in row["亲本"]:
-            if p not in parent_fac_cache:
-                try:
-                    pf = engine.eval_formula(by_pid[p]["公式"], wide)
-                    parent_fac_cache[p] = pf[(pf.index >= bt.SEG_START) & (pf.index <= bt.SEG_END)]
-                except Exception:
-                    parent_fac_cache[p] = None
-            pf = parent_fac_cache[p]
-            if pf is None:
-                continue
-            x = fac.to_numpy(dtype=float).ravel()
-            y = pf.to_numpy(dtype=float).ravel()
-            m = np.isfinite(x) & np.isfinite(y)
-            if m.sum() >= 100 and np.std(x[m]) > 0 and np.std(y[m]) > 0:
-                c = float(np.corrcoef(x[m], y[m])[0, 1])
-                if max_corr is None or abs(c) > abs(max_corr):
-                    max_corr = c
-        entry["池内最高相关"] = round(max_corr, 3) if max_corr is not None else None
+                 "池内最高相关": row["池内最高相关"]}
         admitted.append(entry)
+        pool_samples[row["编号"]] = res["sample"]  # 本轮新入池者加入比对集，后续候选也要与它比
         row["成绩单_IS"] = card
         row["判定"] = "入池"
         row_by_idx[i] = row
