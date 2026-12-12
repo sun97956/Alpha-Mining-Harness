@@ -18,7 +18,7 @@ METHODS = """1. 调整窗口长度。窗口决定因子的历史覆盖范围与�
 12. 乘积合成。两条因子相乘，仅在两者同时取高值时给出高分，用于捕捉交互效应，即单条预测力弱、联合出现时预测力强的模式。适用：机制上预期两者同时成立才有效。第二亲本挑能充当状态或确认变量者。写法：(2*rank(A)-1) * (2*rank(B)-1)，秩先中心化再相乘。
 13. 条件合成。一条因子的有效性依赖于另一条因子的状态时，以后者为条件变量，前者仅在该状态下启用。适用：亲本只在某种状态下有效、另一因子能刻画该状态。第二亲本挑状态变量而非方向信号者。写法：where(gt(rank(B), 0.5), rank(A), 0)，阈值默认中位数 0.5。
 14. 正交合成。先将一条因子对另一条作残差化，剔除重复信息，再将残差部分与原因子合成，保证引入的成分为纯增量信息。适用：第二亲本与分到亲本部分同源但预期有增量信息。写法：rank(A) + rank(resid(B, A))。
-合成通用注意：合成时取核心表达式（去外层平滑、截尾等修饰）再合成，避免臃肿，整条公式算子数不超过 12，提交前数算子数。禁止按价格水平直接排序对合成同样适用，含裸 close、裸 log(close) 排序构造的亲本不得用作合成成分。第二亲本只能从下表在池因子中挑。"""
+合成通用注意：合成时取核心表达式（去外层平滑、截尾等修饰）再合成，避免臃肿，整条公式算子数不超过 15，提交前数算子数。禁止按价格水平直接排序对合成同样适用，含裸 close、裸 log(close) 排序构造的亲本不得用作合成成分。第二亲本只能从下表在池因子中挑。"""
 
 
 def main():
@@ -46,7 +46,7 @@ def main():
                  "算子以亲本公式中出现的为准，外加 rank/zscore/winsorize/neg/ts_mean/ts_rank/sector_mean/resid/where/gt/delay/delta/ts_std/signed_power/power/log/abs/sign/sqrt/inverse/ts_sum/ts_min/ts_max/ts_median/ts_skew/ts_kurt/ts_decay/ts_count/ts_corr/ts_beta/ts_argmax/ts_argmin/rank_sector")
     lines.append("- 亲本公式可整体嵌进新公式（如 ts_mean(亲本公式, 20)），也可取两个亲本做合成")
     lines.append("- 禁止按价格水平直接排序的构造（裸 log(close)、裸 close 参与排序）")
-    lines.append("- 公式总算子数不超过 12")
+    lines.append("- 公式总算子数不超过 15")
     lines.append("- 滚动窗口算子（ts_mean/ts_sum/ts_std/ts_min/ts_max/ts_rank/ts_corr/ts_median/ts_skew/ts_kurt/ts_decay/ts_count/ts_argmax/ts_argmin/ts_beta/ema/decay_linear/ts_slope/ts_product/ts_quantile）窗口不超过 252 日；delay/delta 移位不限")
     lines.append("- 方法数量不限：14 个方法在规则允许范围内可任意组合使用，候选里注明用过的方法编号与名称")
     out_dir = os.path.join(RUN, "research", "evolution")
