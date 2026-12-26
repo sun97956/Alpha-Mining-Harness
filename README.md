@@ -120,64 +120,97 @@ Alpha-Mining-Harness/
 
 ## Getting Started
 
-### 1. Environment
+This section is a complete walkthrough of one evolution window. Follow the steps in order; each step names the exact command to run and the file it produces.
 
-Python 3.11 or later. Install the dependencies:
+### What you need before starting
 
-```bash
-pip install -r requirements.txt
-```
+1. **Python 3.11 or later**, with the dependencies installed:
 
-Candidate generation runs on [opencode](https://opencode.ai): the main agent is an opencode session and each sub-agent is one of its sub-agents. Install opencode and configure a model provider before running a round. `SKILL.md` is the operating manual the agents follow; read it before the first run.
+   ```bash
+   git clone https://github.com/sun97956/Alpha-Mining-Harness.git
+   cd Alpha-Mining-Harness
+   pip install -r requirements.txt
+   ```
 
-### 2. Data
+2. **opencode**, the agent framework the system runs on. Install it from [opencode.ai](https://opencode.ai) and connect a model provider (any provider opencode supports). Check it works:
 
-Market data is not distributed with the repository. Place the data files under `data/`:
+   ```bash
+   opencode --version
+   ```
 
-```text
-data/
-├── panel.parquet               # daily price/volume panel, point-in-time constituents
-├── securities.parquet          # security master
-├── membership_intervals.parquet # index membership intervals
-└── spy_benchmark.parquet       # benchmark series
-```
+3. **Market data.** The price panel is not in the repository. Put these four files in a `data/` folder in the repository root:
 
-Formula fields are limited to `open`, `high`, `low`, `close`, `volume`, `mktcap`, `mktret`, `ivol20`, and `resid_ret`. Agents never read raw data values; only the backtest scripts load the panel.
+   ```text
+   data/panel.parquet                 daily open/high/low/close/volume/mktcap panel
+   data/securities.parquet            security master
+   data/membership_intervals.parquet  point-in-time index membership
+   data/spy_benchmark.parquet         benchmark series
+   ```
 
-### 3. Initial population
+   Without `data/panel.parquet` the backtest scripts cannot run. Agents never read these files directly; only the backtest scripts load them.
 
-`population.json` ships with the initial population of 50 classic factors. To rebuild it from `pool.json`:
+4. **The initial population.** `population.json` already contains the starting pool: 50 classic factors, all in-pool. Nothing to build for a first run.
 
-```bash
-python build_population.py
-```
-
-### 4. Running one evolution window
-
-Each window has a sample period and a validation period (see the rolling-window table above). One round proceeds as follows.
-
-Generate the material pack for the round (in-pool factors with economic meaning, method vocabulary, constraints, candidate format):
+### Step 1: generate the material pack
 
 ```bash
 python gen_context.py
 ```
 
-Start a fresh opencode session in the repository root and instruct the main agent to run the round for the stated window dates. The main agent assigns one sub-agent per in-pool factor; each sub-agent modifies its assigned factor, optionally combining it with a second factor it selects, and returns one candidate. Candidates are archived under `research/evolution/` (`round{n}_incoming.json`, then `candidates_round{n}.json`).
+This writes `research/evolution/context_round1.md`: every in-pool factor with its formula and economic meaning, the 14 modification methods, the hard constraints, and the candidate format. The main agent reads this pack before assigning work.
 
-Backtest the candidates on the sample period and apply the admission rules:
+### Step 2: run candidate generation in opencode
+
+Start opencode in the repository root:
+
+```bash
+opencode
+```
+
+Then give the main agent this instruction, with the window dates filled in (Window 1 shown):
+
+```text
+Read SKILL.md and research/evolution/context_round1.md, then run one evolution
+round for Window 1 (sample period 2000-01-03 to 2007-12-31, validation period
+2008-01-01 to 2010-12-31). Assign one sub-agent per in-pool factor. Each
+sub-agent modifies its assigned factor, optionally combining it with a second
+factor it selects, and returns one candidate in the format SKILL.md specifies.
+Save all candidates to research/evolution/candidates_round1.json.
+```
+
+What happens: the main agent spawns one sub-agent per in-pool factor (50 sub-agents in round 1). Each sub-agent sees the full pool, picks a modification method, and returns one candidate formula with its parent factor, method, expected sign, and a one-sentence mechanism hypothesis. The main agent collects the candidates into `research/evolution/candidates_round1.json`. This step uses model API calls; expect it to take a while and cost accordingly.
+
+### Step 3: backtest and admission
 
 ```bash
 python loop.py --candidates research/evolution/candidates_round1.json --train-start 2000-01-03 --train-end 2007-12-31
 ```
 
-`loop.py` applies static guardrails first (operator whitelist, complexity cap 15, rolling-window cap 252 days), then computes IC, ICIR, and coverage for each candidate, checks the correlation gate (maximum absolute correlation with the pool above 0.80 is not admitted), and writes results back to `population.json` and `ledger.jsonl`.
+`loop.py` does four things in order: static guardrails (operator whitelist, at most 15 operators per formula, rolling windows at most 252 days), backtest on the sample period (20-day Rank IC, ICIR, coverage for every candidate and every parent), admission (a candidate enters the pool only if its directional IC beats its parent's, its directional ICIR is no lower, and its maximum absolute correlation with the pool is at most 0.80), and bookkeeping (results written to `population.json` and one line per candidate appended to `ledger.jsonl`).
 
-Run validation elimination on the validation segment:
+### Step 4: validation elimination
 
 ```bash
 python validate.py --window 1 --valid-start 2008-01-01 --valid-end 2010-12-31
 ```
 
-Factors whose directional IC on the validation segment is below zero are eliminated; survivors carry over to the next window. A population snapshot is saved under `research/evolution/`.
+The pool is frozen and scored on the validation period. Factors whose directional IC turns negative are eliminated; the rest carry over. A snapshot is saved to `research/evolution/population_window1.json`.
 
-Repeat for Windows 2 and 3 with their sample and validation dates. Evolution uses only data through 2016; 2017–2019 and 2020–2026 are reserved for final evaluation of the frozen pool.
+### Step 5: next window
+
+Repeat Steps 1–4 with the next window's dates:
+
+| Window | `--train-start` | `--train-end` | `--valid-start` | `--valid-end` |
+|---|---|---|---|---|
+| 1 | 2000-01-03 | 2007-12-31 | 2008-01-01 | 2010-12-31 |
+| 2 | 2003-01-01 | 2010-12-31 | 2011-01-01 | 2013-12-31 |
+| 3 | 2006-01-01 | 2013-12-31 | 2014-01-01 | 2016-12-31 |
+
+Evolution uses only data through 2016. After Window 3 the pool is frozen; 2017–2019 (OOS) and 2020–2026 (holdout) are used only for final evaluation, never for generation or selection.
+
+### Where things are recorded
+
+- `population.json` — current pool: every factor's formula, parents, methods, scorecard, validation record, and status (in-pool or eliminated, with reason).
+- `ledger.jsonl` — one line per candidate ever tried: formula, method, verdict, and sample-period metrics.
+- `research/evolution/` — per-round material packs, candidate files, and window snapshots.
+- `SKILL.md` — the operating manual the agents follow: round procedure, candidate format, hard constraints, selection rules. Read it before changing any rule.
