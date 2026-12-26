@@ -20,18 +20,7 @@ Alpha-Mining-Harness (AMH) is a research harness for evolving cross-sectional eq
 
 ## How the System Works
 
-```mermaid
-flowchart LR
-    A[Initial factor population] --> B[Assign one sub-agent per factor]
-    B --> C[Propose mechanism and transformed formula]
-    C --> D[Guardrails: operators, complexity, coverage]
-    D --> E[Parent comparison and correlation checks]
-    E -->|Does not pass| F[Reject and record in ledger]
-    E -->|Passes| G[Admit to population]
-    G --> H[Rolling validation elimination]
-    H --> I[Managed factor population]
-    I --> B
-```
+![Alpha-Mining-Harness system architecture](docs/architecture.svg)
 
 ### Candidate generation
 
