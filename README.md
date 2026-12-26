@@ -58,7 +58,7 @@ Every candidate is recorded in the ledger, including rejected candidates and rej
 
 ### Initial population
 
-The classic factor library contains 200 factors, of which 158 are transcribed into computable formulas. The initial population of **50 factors** is selected from the computable library by absolute 20-day Rank IC over **2000–2009**, with greedy de-duplication at a pairwise absolute-correlation threshold of **0.80**.
+The classic factor library contains 200 factors, of which 158 are transcribed into computable formulas. The initial population of **50 factors** is selected from the computable library by absolute 20-day Rank IC over **2000–2007**, with greedy de-duplication at a pairwise absolute-correlation threshold of **0.80**.
 
 ### Rolling windows
 
