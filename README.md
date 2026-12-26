@@ -101,48 +101,83 @@ The label is the 20-trading-day forward return, `close(t+21)/close(t+1)-1`. Fact
 
 ```text
 Alpha-Mining-Harness/
-├── README.md
-├── SKILL.md
-├── classic_library.md
-├── classic_library/
-├── engine.py
-├── report.py
-├── requirements.txt
-├── .opencode/agent/
-├── docs/
-├── research/
-└── tools/
-    ├── check_formula.py
-    ├── backtest/
-    └── search/
+├── README.md              # this file
+├── SKILL.md               # operating manual for the agents (read before running)
+├── classic_library.md     # classic factor library index (200 factors)
+├── classic_library/       # classic factors by family (13 files)
+├── pool.json              # 158 computable classic factors with scorecards
+├── population.json        # current factor population and elimination records
+├── build_population.py    # build the initial population from pool.json
+├── gen_context.py         # generate the material pack for one round
+├── loop.py                # backtest candidates and apply admission rules
+├── validate.py            # out-of-sample validation and elimination
+├── engine_ext.py          # formula engine: operators, fields, evaluation
+├── bt_ext.py              # backtest helpers (IC / ICIR / coverage)
+├── conversions.py         # formula conversion utilities
+├── requirements.txt       # Python dependencies
+└── docs/                  # architecture diagram
 ```
 
 ## Getting Started
 
-### Environment
+### 1. Environment
 
-Install the Python dependencies listed in `requirements.txt` in your own environment. Configure literature-search credentials locally through `.env`; never commit real API keys.
-
-```bash
-cp .env.example .env
-```
-
-### Local files
-
-Place required local input files under `data/` as documented in the repository. The price panel is not distributed with the repository.
-
-### Formula checking
-
-Use the formula checker to validate a factor formula:
+Python 3.11 or later. Install the dependencies:
 
 ```bash
-python3 tools/check_formula.py "<factor formula>"
+pip install -r requirements.txt
 ```
 
-### Running an evolution window
+Candidate generation runs on [opencode](https://opencode.ai): the main agent is an opencode session and each sub-agent is one of its sub-agents. Install opencode and configure a model provider before running a round. `SKILL.md` is the operating manual the agents follow; read it before the first run.
 
-1. Confirm the starting population in `population.json` (50 factors for Window 1, all in-pool).
-2. Start a fresh main-agent session and state the exact sample and validation dates for the window from the table above; do not rely on any older window table.
-3. Generate candidates (one sub-agent per in-pool factor), run admission checks, then validation elimination.
-4. Archive the window: commit `population.json`, `ledger.jsonl`, and the round's candidate/context files before starting the next window.
+### 2. Data
 
+Market data is not distributed with the repository. Place the data files under `data/`:
+
+```text
+data/
+├── panel.parquet               # daily price/volume panel, point-in-time constituents
+├── securities.parquet          # security master
+├── membership_intervals.parquet # index membership intervals
+└── spy_benchmark.parquet       # benchmark series
+```
+
+Formula fields are limited to `open`, `high`, `low`, `close`, `volume`, `mktcap`, `mktret`, `ivol20`, and `resid_ret`. Agents never read raw data values; only the backtest scripts load the panel.
+
+### 3. Initial population
+
+`population.json` ships with the initial population of 50 classic factors. To rebuild it from `pool.json`:
+
+```bash
+python build_population.py
+```
+
+### 4. Running one evolution window
+
+Each window has a sample period and a validation period (see the rolling-window table above). One round proceeds as follows.
+
+Generate the material pack for the round (in-pool factors with economic meaning, method vocabulary, constraints, candidate format):
+
+```bash
+python gen_context.py
+```
+
+Start a fresh opencode session in the repository root and instruct the main agent to run the round for the stated window dates. The main agent assigns one sub-agent per in-pool factor; each sub-agent modifies its assigned factor, optionally combining it with a second factor it selects, and returns one candidate. Candidates are archived under `research/evolution/` (`round{n}_incoming.json`, then `candidates_round{n}.json`).
+
+Backtest the candidates on the sample period and apply the admission rules:
+
+```bash
+python loop.py --candidates research/evolution/candidates_round1.json --train-start 2000-01-03 --train-end 2007-12-31
+```
+
+`loop.py` applies static guardrails first (operator whitelist, complexity cap 15, rolling-window cap 252 days), then computes IC, ICIR, and coverage for each candidate, checks the correlation gate (maximum absolute correlation with the pool above 0.80 is not admitted), and writes results back to `population.json` and `ledger.jsonl`.
+
+Run validation elimination on the validation segment:
+
+```bash
+python validate.py --window 1 --valid-start 2008-01-01 --valid-end 2010-12-31
+```
+
+Factors whose directional IC on the validation segment is below zero are eliminated; survivors carry over to the next window. A population snapshot is saved under `research/evolution/`.
+
+Repeat for Windows 2 and 3 with their sample and validation dates. Evolution uses only data through 2016; 2017–2019 and 2020–2026 are reserved for final evaluation of the frozen pool.
