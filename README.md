@@ -1,108 +1,148 @@
-# Alpha-Mining-Harness — AI 因子挖掘环境
+# Alpha-Mining-Harness
 
-## 概述
+**Controlled LLM Factor Evolution**
 
-Alpha-Mining-Harness 是一套供 AI agent 在其中挖掘横截面选股因子的研究环境。研究者维护数据、计算引擎、判定规则与因子种群；agent 在环境内以种群进化方式生成候选因子，经回测筛选与样本外验证后，存活者进入种群成为下一轮亲本。
+Alpha-Mining-Harness (AMH) is a research harness for evolving cross-sectional equity factors with LLM sub-agents, deterministic formula checks, population admission rules, and auditable candidate records.
 
-系统要回答的问题：AI agent 能否在经典因子的基础上，通过修改与杂交产出预测力更强、且在未见过的数据上依然成立的新因子。判定标准不取单次样本内回测成绩，而取滚动样本外验证中的方向一致性。
+## Research Question
 
-## 架构图
+> Can LLM-driven factor evolution generate incremental predictive signals beyond traditional quantitative factors?
 
-![系统架构图](docs/architecture-v2.svg)
+## Project Scope
 
-
-## 数据
-
-- **股票池**：标普 500 历史成分股，point-in-time 成分名单（按当日实际成分构建截面，避免幸存者偏差与未来成分信息泄漏）。
-- **频率与区间**：日频，2000-01-03 至 2026-09-30，共 5,260,971 行、1,195 只历史成分股。
-- **字段**：`open`、`high`、`low`、`close`、`volume`、`mktcap`（市值）、`mktret`（市场收益）、`ivol20`（20 日特质波动）、`resid_ret`（残差收益）。
-- **价格口径**：`close` 为拆股调整后价格。价格水平含未来拆股信息，禁止按价格水平直接排序；价格只能以收益率、比率、相对位置等形式进入公式。
-- **标签**：次日起算的 20 日收益，`close(t+21)/close(t+1)-1`，避开当日收盘价可得性问题。
-- **边界纪律**：样本期与验证期的加载截止即段末，段末 20 日标签自动缺失，不读取下一段任何价格。
-
-## 因子表示与计算引擎
-
-- 因子为公式字符串，由 `engine_ext.py` 的算子白名单求值：时序算子（`ts_mean`、`ts_std`、`ts_corr`、`ts_rank`、`ema`、`delay`、`delta` 等）、截面算子（`rank`、`zscore`、`winsorize`、`sector_mean`、`rank_sector`）、条件与非线性算子（`where`、`gt`、`signed_power`、`log`、`resid` 等），共 41 个算子、9 个字段。
-- **杂交选择上限**：同一条因子一轮最多被选 3 次作杂交第二条，防止子 agent 看到上轮记录后过度挑选表现好的因子；超限候选由主 agent 退回重新修改。
-- **复杂度上限**：单公式算子数不超过 15；滚动窗口不超过 252 日（`delay`、`delta` 移位不限）。复杂度上限是过拟合控制的一部分：公式越复杂，样本内拟合噪声的自由度越大。
-- **覆盖率门槛**：候选因子有值比例低于 0.3 判不合格；截面有效股票数不足 30 的日期不计入 IC。
-
-## 经典因子底池与初始种群
-
-- 经典库 200 条、13 个家族（反转、动量、趋势与均线、量价相关、流动性与换手、波动与风险、K 线与日内形态、摆动与超买超卖、公司行为、季节性、规模与价格水平等），转写为可计算公式 158 条，构成底池 `pool.json`。
-- 初始种群 50 条：158 条按 2000–2009 样本期 |20 日 Rank IC| 排名，贪心去重（与已选因子 |相关| ≥ 0.8 跳过），取前 50 条。只用样本期数据选池，第一轮验证即为真实样本外。
-- 在池上限 70 条。
-
-## 生成：分工与方法词汇表
-
-基础框架为 opencode，角色分工：
-
-- **主 agent**：按在池条数派子 agent，每条在池因子分配一个子 agent，每人产出一条候选；派发只给分到的因子编号，不带方法倾向；轮末汇报只报数字。
-- **子 agent**：修改分到的因子，或再自选一条杂交（亲本必须包含分到的因子）。材料包含全部在池因子的家族、经济意义与公式，以及上一轮全部候选记录（改的因子、方法、公式、判定与表现），子 agent 参考上一轮结果决定本轮修改。分工保证全池覆盖，避免同一模型看同一材料时选择收敛扎堆。
-
-修改方法共 14 种，作为词汇表供子 agent 自选，数量不限、可任意组合，候选须注明用过的方法：
-
-1. 调整窗口长度；2. 更换窗口统计量；3. 施加平滑；4. 更换归一化方式；5. 中性化处理；6. 截尾处理；7. 反转符号；8. 条件化处理；9. 非线性变换；10. 比率化处理；11. 加权合成；12. 乘积合成；13. 条件合成；14. 正交合成。
-
-每份候选包含：修改说明、机制假设（修改为何应有效）、完整公式、预期符号。机制假设先于回测写定，事后补故事不构成证据。
-
-## 评价口径
-
-- **判定指标**：20 日 Rank IC（逐日截面 Spearman 相关取均值）与 ICIR（IC 均值除以 IC 标准差）。IC 度量预测强度，ICIR 度量稳定性。
-- **成绩单**：IC、ICIR、覆盖率，另记方向 IC / 方向 ICIR（原值 × 预期符号）。成绩单只产出数字，不做判定；判定由固定规则执行。
-- **方向处理**：方向 IC = IC × 预期符号，方向 ICIR 同理。负向因子越负越强，全部比较按方向进行。
-
-## 选择规则
-
-- **入池**：单亲本候选方向 IC 高于亲本且方向 ICIR 不低于亲本；双亲本候选与两亲本中方向 IC 较高者比较，标准相同。亲本本身为经典强因子，高于亲本即构成足够门槛，不另设绝对 IC 线。亲本成绩按本窗口样本期重算，比较在同一把尺子上进行。
-- **相关性检验**：候选与在池因子逐个计算因子值相关（每 5 日抽样展平的 Pearson 相关），最高 |相关| 超过 0.80 不入池；本轮新入池者亦进入比对集。反转候选比对时排除被替换亲本，入池时亲本移出在池，同一信息只保留正向版。
-- **静态护栏**：算子白名单、复杂度上限、滚动窗口上限、与种群公式字符串查重、亲本在池检查。护栏在回测之前执行，不合格者不进入回测。
-
-## 验证设计：滚动样本外验证
-
-十年滚动窗口，共三窗口。每窗口样本期一轮进化、样本外验证一次，窗口起点与终点一起前移：
-
-| 窗口 | 样本期 | 样本外验证期 |
-|---|---|---|
-| 一 | 2000–2009 | 2010–2012 |
-| 二 | 2003–2012 | 2013–2015 |
-| 三 | 2006–2015 | 2016–2019 |
-
-- **验证淘汰**：种群冻结计算验证期 IC，方向 IC 小于零（方向反转）淘汰；方向成立但预测力弱的保留。方向是因子最基本的宣称，大小可以弱，方向不能反。
-- **上限控制**：不在进化后控制。验证淘汰后、下一窗口回测之前仍超过 70 条的，按样本期 |IC| 排名淘汰末位。
-- **证据结构**：每次验证的数据在进化时未见，验证成绩构成独立证据；验证段验完解锁，成为下一窗口样本期的一部分，决策只用已解锁的过去信息。
-- **留出段**：2020–2026 在全部窗口运行期间封存，不参与生成、筛选与淘汰的任何决策；系统定型后一次性打开做最终检验。
-
-该设计针对单次样本内筛选的两个结构性问题：全期平均 IC 掩盖因子效应的跨期不稳定；筛选与汇报使用同一段数据，入选成绩被选择偏差系统性高估。滚动验证使因子在多个市场时期反复接受未见数据检验，稳定性由验证记录证明。
-
-## 运行流程
-
-1. `gen_context.py` 组装材料包：在池因子全表、上一轮全部候选记录、14 方法与约束。
-2. 主 agent 分工派发，子 agent 各改分到的因子，候选原样存档后写入候选文件。
-3. `loop.py --candidates <候选文件> --train-start <起> --train-end <止>`：护栏、样本期回测（轻量三项）、选择与相关性检验，写回种群与账本。
-4. `validate.py --window <窗口号> --valid-start <起> --valid-end <止>`：验证期评价、方向反转淘汰、上限控制，写回种群、账本与窗口快照 `research/evolution/population_window{窗口}.json`。
-5. 窗口前移，重复。每窗口只跑一轮进化，同一段数据只筛选一次，控制选择偏差累积；探索量由子 agent 人数提供。
-
-全部候选的判定、原因、成绩与最高相关逐条记入 `ledger.jsonl`，试验次数与结果可追溯。
-
-## 已知局限
-
-- IC 度量排序预测力，不度量可交易性：换手、交易成本、容量与回撤不在当前评价内。
-- 三个验证窗口的证据量有限，验证期 IC 本身含抽样噪声，方向判定存在误杀与漏放。
-- 经典底池来自文献与公开因子库，初始种群的先验强度高于随机公式，结论不外推至无先验的公式搜索。
-- 多重检验未做形式化校正，靠样本外验证与留出段控制假发现。
-
-## 文件地图
-
-| 文件 | 作用 |
+| Area | Design |
 |---|---|
-| `SKILL.md` | agent 工作说明书，运行前必读 |
-| `gen_context.py` | 材料包组装 |
-| `loop.py` | 编排器：护栏、样本期回测、选择、写回与记账 |
-| `validate.py` | 样本外验证、方向反转淘汰与上限控制 |
-| `engine_ext.py` / `bt_ext.py` | 计算引擎与成绩单计算 |
-| `population.json` / `ledger.jsonl` | 种群状态与试验账本 |
-| `pool.json` / `build_population.py` | 经典因子底池 158 条与初始种群构建 |
-| `classic_library.md` 与 `classic_library/` | 经典库原文，200 条、13 个家族 |
-| `conversions.py` | 经典库第二批 62 条转写稿 |
-| `research/evolution/` | 每轮材料包、候选清单与窗口快照存档 |
+| Initial population | 50 classic equity factors |
+| Candidate generation | One LLM sub-agent assigned to each in-pool factor |
+| Transformation families | Window, smoothing, normalization, neutralization, conditioning, synthesis, and related methods |
+| Population control | Admission rules, correlation checks, validation elimination, and population cap |
+| Audit trail | Population records and a ledger covering accepted and rejected candidates |
+
+## How the System Works
+
+```mermaid
+flowchart LR
+    A[Initial factor population] --> B[Assign one sub-agent per factor]
+    B --> C[Propose mechanism and transformed formula]
+    C --> D[Guardrails: operators, complexity, coverage]
+    D --> E[Parent comparison and correlation checks]
+    E -->|Does not pass| F[Reject and record in ledger]
+    E -->|Passes| G[Admit to population]
+    G --> H[Rolling validation elimination]
+    H --> I[Managed factor population]
+    I --> B
+```
+
+### Candidate generation
+
+Each in-pool factor is assigned to one LLM sub-agent as the designated parent. The sub-agent proposes a transformed formula together with a mechanism hypothesis, a modification note, and an expected direction. Available transformation families include window-length changes, smoothing, normalization changes, neutralization, sign reversal, conditioning, ratio forms, weighted synthesis, product synthesis, conditional synthesis, and orthogonal synthesis.
+
+Dual-parent hybridization is allowed: a candidate may keep its designated parent and select a second parent from the pool. To limit concentration on a small number of parents, each factor may be selected as the second parent at most **3 times per round**.
+
+The material pack given to each sub-agent includes the current population (factor categories, economic meanings where available, and formulas) **and the previous round's candidate records**, including the transformations tried, the formulas proposed, and their evaluation outcomes. This history feedback is part of the main protocol; removing it defines the blind-generation ablation.
+
+### Admission and records
+
+A candidate must first pass formula guardrails, including an operator whitelist, a complexity limit, and coverage requirements. It is then compared with its parent on the sample period:
+
+- the candidate's directional IC must be **higher than the parent's**, and
+- its directional ICIR must be **no lower than the parent's**.
+
+For dual-parent candidates, the comparison parent is the **stronger of the two parents**. The candidate must also pass a correlation check against the current pool: its maximum absolute correlation with any in-pool factor must not exceed **0.80**.
+
+After admission, candidates go through **rolling validation elimination**: factors whose directional IC turns negative on the validation segment are removed from the pool. If the pool exceeds the population cap of **70** after validation, the excess is removed by sample-period absolute IC.
+
+Every candidate is recorded in the ledger, including rejected candidates and rejection reasons, so the full evolution history can be audited.
+
+## Experimental Protocol
+
+### Initial population
+
+The classic factor library contains 200 factors, of which 158 are transcribed into computable formulas. The initial population of **50 factors** is selected from the computable library by absolute 20-day Rank IC over **2000–2009**, with greedy de-duplication at a pairwise absolute-correlation threshold of **0.80**.
+
+### Rolling windows
+
+Evolution runs over three rolling windows and uses **only data through 2016**, so that the out-of-sample evaluation period is never touched during generation, admission, or validation elimination.
+
+| Window | Sample period | Validation period |
+|---|---|---|
+| 1 | 2000–2007 | 2008–2010 |
+| 2 | 2003–2010 | 2011–2013 |
+| 3 | 2006–2013 | 2014–2016 |
+
+Within each window, candidates are generated and compared with their parents on the sample period, admitted under the rules above, and then subject to validation elimination on the validation segment. The pool carries over to the next window.
+
+### Evaluation split
+
+Once the population is frozen after Window 3, factor pools are evaluated out of sample:
+
+| Segment | Period | Use |
+|---|---|---|
+| Development | 2000–2016 | Evolution, validation, and model/iteration selection |
+| Out-of-sample (OOS) | 2017–2019 | Final pool evaluation |
+| Holdout | 2020–2026 | Final holdout evaluation |
+
+The label is the 20-trading-day forward return, `close(t+21)/close(t+1)-1`. Factor performance is measured by daily cross-sectional Rank IC, sign-adjusted by each factor's expected direction (directional IC). Signal cut-off dates reserve a purge period so that 20-day labels do not cross segment boundaries.
+
+### Protocol parameters
+
+| Parameter | Value |
+|---|---|
+| Initial population | 50 classic factors |
+| Population cap | 70 |
+| Second-parent selection cap | 3 per round |
+| Correlation gate | 0.80 (maximum absolute correlation with the pool) |
+| Admission | Directional IC above parent and directional ICIR no lower than parent |
+| Dual-parent comparison | Against the stronger parent |
+| Validation elimination | Directional IC below zero on the validation segment |
+| History in material pack | Previous round's candidate and validation records included |
+
+## Repository Structure
+
+```text
+Alpha-Mining-Harness/
+├── README.md
+├── SKILL.md
+├── classic_library.md
+├── classic_library/
+├── engine.py
+├── report.py
+├── requirements.txt
+├── .opencode/agent/
+├── docs/
+├── research/
+└── tools/
+    ├── check_formula.py
+    ├── backtest/
+    └── search/
+```
+
+## Getting Started
+
+### Environment
+
+Install the Python dependencies listed in `requirements.txt` in your own environment. Configure literature-search credentials locally through `.env`; never commit real API keys.
+
+```bash
+cp .env.example .env
+```
+
+### Local files
+
+Place required local input files under `data/` as documented in the repository. The price panel is not distributed with the repository.
+
+### Formula checking
+
+Use the formula checker to validate a factor formula:
+
+```bash
+python3 tools/check_formula.py "<factor formula>"
+```
+
+### Running an evolution window
+
+1. Confirm the starting population in `population.json` (50 factors for Window 1, all in-pool).
+2. Start a fresh main-agent session and state the exact sample and validation dates for the window from the table above; do not rely on any older window table.
+3. Generate candidates (one sub-agent per in-pool factor), run admission checks, then validation elimination.
+4. Archive the window: commit `population.json`, `ledger.jsonl`, and the round's candidate/context files before starting the next window.
+
